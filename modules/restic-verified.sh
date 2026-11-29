@@ -22,10 +22,16 @@ failed_file="$state_dir/$name.failed"
 untagged_file="$state_dir/$name.untagged"
 # Snapshots were forgotten, their data not pruned yet.
 prune_file="$state_dir/$name.prune-pending"
+# "<phase> <seconds>" per phase the newest run reached, replaced at its start.
+durations_file="$state_dir/$name.durations"
+# "<phase> <start>" of the phase the newest run is in, gone once it ended.
+phase_file="$state_dir/$name.phase"
+# systemd's INVOCATION_ID of the newest run that got as far as the script.
+run_file="$state_dir/$name.run"
 unit="restic-backups-$name.service"
 
 write_metrics() {
-  local timestamp=0 files=0 bytes=0 snapshot="" failed=0 reason="" tmp
+  local timestamp=0 files=0 bytes=0 snapshot="" failed=0 reason="" tmp phase seconds
   if [ -s "$state_file" ]; then
     timestamp=$(jq -r .timestamp "$state_file")
     files=$(jq -r .files "$state_file")
@@ -58,6 +64,16 @@ write_metrics() {
       echo "# TYPE @metricPrefix@backup_verified_snapshot_info gauge"
       echo "@metricPrefix@backup_verified_snapshot_info{backup=\"$name\",snapshot=\"$snapshot\"} 1"
     fi
+    # Idea of a per-run duration metric from carpenike/nix-config (idea only,
+    # no code taken):
+    # https://github.com/carpenike/nix-config/blob/1970cfa8e4df51c4221e232d44ef50fc3e075f58/modules/nixos/services/backup/restic.nix
+    if [ -s "$durations_file" ]; then
+      echo "# HELP @metricPrefix@backup_last_run_duration_seconds Duration of each phase the last run reached, failed runs included."
+      echo "# TYPE @metricPrefix@backup_last_run_duration_seconds gauge"
+      while read -r phase seconds; do
+        echo "@metricPrefix@backup_last_run_duration_seconds{backup=\"$name\",phase=\"$phase\"} $seconds"
+      done <"$durations_file"
+    fi
   } >"$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$textfile_dir/restic-verified-$name.prom"
@@ -72,6 +88,36 @@ source_has_content() {
   else
     [ -s "$path" ]
   fi
+}
+
+# Microseconds since the epoch. EPOCHREALTIME's separator follows the locale.
+now_us() {
+  local t=$EPOCHREALTIME
+  echo "${t//[!0-9]/}"
+}
+
+start_phase() {
+  printf '%s %s\n' "$1" "$(now_us)" >"$phase_file"
+}
+
+# Adds the phase in phase_file to durations_file, if one is in progress.
+# Replaced, not appended in place: write_metrics may read it at any time. A
+# line for the same phase is dropped first, so a stop between the two steps
+# below cannot list it twice (a duplicate series fails the whole file).
+end_phase() {
+  local phase start us
+  if [ ! -s "$phase_file" ]; then return 0; fi
+  read -r phase start <"$phase_file"
+  us=$(($(now_us) - start))
+  # The wall clock: a step back during the run (NTP) must not give a negative
+  # value, which the textfile collector rejects along with the whole file.
+  if [ "$us" -lt 0 ]; then us=0; fi
+  {
+    if [ -s "$durations_file" ]; then grep -v "^$phase " "$durations_file" || true; fi
+    printf '%s %d.%06d\n' "$phase" "$((us / 1000000))" "$((us % 1000000))"
+  } >"$durations_file.tmp"
+  mv -f "$durations_file.tmp" "$durations_file"
+  rm -f "$phase_file"
 }
 
 record_failure() {
@@ -139,6 +185,11 @@ run() {
   local started reasons=() path input stamp max_age summary rc id files=0 bytes=0
   local tag_args=() backup_args=() prune_args=()
   started=$(date +%s)
+  # A phase this run does not reach must not show the last run's value.
+  rm -f "$durations_file" "$phase_file"
+  # Lets stop tell this run's durations from an older run's. Empty outside
+  # systemd (nix-darwin), where there is no stop.
+  printf '%s\n' "${INVOCATION_ID:-}" >"$run_file"
 
   while IFS= read -r path; do
     if ! source_has_content "$path"; then
@@ -175,11 +226,13 @@ run() {
 
   # Only the summary is kept: progress lines name the files being read.
   summary=$(mktemp)
+  start_phase backup
   set +e
   restic backup --json "${tag_args[@]}" "${backup_args[@]}" |
     jq -Rc 'fromjson? | select(.message_type == "summary")' >"$summary"
   rc=${PIPESTATUS[0]}
   set -e
+  end_phase
 
   # 3: snapshot written, but some source files could not be read.
   if [ "$rc" = 3 ]; then
@@ -203,7 +256,9 @@ run() {
   if [ -z "$id" ]; then
     reasons+=(verify-snapshot)
   else
+    start_phase verify
     verify_snapshot "$id" "$started"
+    end_phase
   fi
 
   if [ "${#reasons[@]}" -gt 0 ]; then
@@ -239,11 +294,15 @@ run() {
     prune_args+=("${words[@]}")
   done < <(jq -r '.pruneArgs[]' "$config")
   if [ "${#prune_args[@]}" -gt 0 ]; then
+    start_phase forget
     if ! restic unlock >/dev/null || ! forget_and_prune "${prune_args[@]}"; then
+      end_phase
       # The backup itself is verified, the repository still needs attention.
       record_failure prune
       return 1
     fi
+    end_phase
+    write_metrics
   fi
 }
 
@@ -375,6 +434,15 @@ stop() {
   # (prepare step failed, killed by a reboot) is caught here.
   if [ "${SERVICE_RESULT:-success}" != success ] && [ ! -e "$failed_file" ]; then
     echo "unit-${SERVICE_RESULT}" >"$failed_file"
+  fi
+  if [ -n "${INVOCATION_ID:-}" ] && [ "$(cat "$run_file" 2>/dev/null || true)" = "$INVOCATION_ID" ]; then
+    # This run got as far as the script. Stopped in a phase (reboot,
+    # timeout): that phase counts up to now, a lower bound.
+    end_phase
+  elif [ "${SERVICE_RESULT:-success}" != success ]; then
+    # Failed before the script (prepare step): the durations are an older
+    # run's, and so is a phase left by a run that never reached its stop.
+    rm -f "$durations_file" "$phase_file"
   fi
   write_metrics
 }

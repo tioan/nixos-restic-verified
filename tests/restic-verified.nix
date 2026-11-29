@@ -32,6 +32,11 @@ pkgs.testers.runNixOSTest {
       exclude = [ "/data/dir/excluded" ];
       pruneOpts = [ "--keep-last 1" ];
       backupPrepareCommand = "test ! -e /run/fail-prepare";
+      # Holds the backup while the flag exists, for a run stopped mid-phase.
+      package = pkgs.writeShellScriptBin "restic" ''
+        if [ "$1" = backup ] && [ -e /run/slow-backup ]; then sleep 120; fi
+        exec ${pkgs.lib.getExe pkgs.restic} "$@"
+      '';
     };
     services.resticVerified.jobs.t.inputs = [ "fake-input" ];
 
@@ -62,6 +67,23 @@ pkgs.testers.runNixOSTest {
     def reason():
         line = machine.succeed(f"grep '^nixlab_backup_last_run_failed' {PROM}")
         return line.split('reason="', 1)[1].split('"', 1)[0]
+
+    # Phases in the duration metric, each with a value of the expected shape.
+    def phases():
+        out = machine.succeed(f"grep '^nixlab_backup_last_run_duration_seconds' {PROM} || true")
+        found = set()
+        for line in out.splitlines():
+            labels, value = line.rsplit(" ", 1)
+            assert labels.startswith('nixlab_backup_last_run_duration_seconds{backup="t",phase="'), line
+            assert float(value) >= 0, line
+            found.add(labels.split('phase="', 1)[1].split('"', 1)[0])
+        return found
+
+    def expect_phases(*expected):
+        assert phases() == set(expected), f"{phases()} != {set(expected)}"
+
+    def duration(phase):
+        return metric(f'nixlab_backup_last_run_duration_seconds{{backup="t",phase="{phase}"}}')
 
     def snapshots(repo=REPO):
         return json.loads(machine.succeed(f"{repo} restic snapshots --json"))
@@ -107,6 +129,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a good run is verified and pruned"):
         backup_verified()
         backup_verified()
+        expect_phases("backup", "verify", "forget")
         assert len(snapshots()) == 1
         assert "unverified" not in (snapshots()[0].get("tags") or [])
         # No queue left behind once the run is verified.
@@ -144,6 +167,8 @@ pkgs.testers.runNixOSTest {
         machine.succeed("mv /data/file /data/file.away")
         machine.succeed("systemctl start fake-input.service")
         backup_fails("source")
+        # Stored and checked anyway, but no forget.
+        expect_phases("backup", "verify")
         machine.succeed("mv /data/file.away /data/file")
         backup_verified()
 
@@ -173,22 +198,40 @@ pkgs.testers.runNixOSTest {
         count = len(snapshots())
         machine.succeed("mv /repo /repo.away")
         backup_fails("backup-exit")
+        expect_phases("backup")
         machine.succeed("test ! -e /repo/config")
         machine.succeed("rm -rf /repo; mv /repo.away /repo")
         assert len(snapshots()) == count
         backup_verified()
 
     with subtest("prepare step fails: the job never reaches its own verdict"):
+        expect_phases("backup", "verify", "forget")
         machine.succeed("touch /run/fail-prepare")
         backup_fails("unit-exit-code")
+        # The script never ran: no durations rather than the last run's.
+        expect_phases()
         machine.succeed("rm /run/fail-prepare")
         backup_verified()
+
+    with subtest("stopped during a phase: it counts up to the stop"):
+        machine.succeed("touch /run/slow-backup")
+        machine.succeed("systemctl start --no-block restic-backups-t.service")
+        machine.wait_until_succeeds("grep -q '^backup ' /var/lib/restic-verified/t.phase")
+        machine.succeed("sleep 3")
+        machine.succeed("systemctl stop restic-backups-t.service")
+        machine.succeed("rm /run/slow-backup")
+        expect_phases("backup")
+        assert 3 <= duration("backup") < 120, duration("backup")
+        machine.succeed("test ! -e /var/lib/restic-verified/t.phase")
+        backup_verified()
+        expect_phases("backup", "verify", "forget")
 
     with subtest("repository damaged: restic check fails"):
         machine.succeed("cp -a /repo /repo.good")
         machine.succeed("chmod -R u+w /repo")
         machine.succeed("find /repo/data -type f | head -n 1 | xargs rm -f")
         backup_fails("check")
+        expect_phases("backup", "verify")
         machine.succeed("rm -rf /repo; mv /repo.good /repo")
         backup_verified()
 

@@ -7,6 +7,7 @@
 # and `restic check` are verified; a failed check tags the snapshot
 # `unverified` and keeps forget from pushing good snapshots out). Its
 # metrics carry the same names (<metricPrefix>backup_verified_*,
+# <metricPrefix>backup_last_run_duration_seconds,
 # <metricPrefix>backup_last_run_failed), so alert rules written for the NixOS
 # hosts cover the Mac as well. The defaults are the same
 # (modules/restic-policy.nix).
