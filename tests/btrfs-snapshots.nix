@@ -1,7 +1,8 @@
 # The scripts of modules/restic-btrfs-snapshots.nix. `to` is deleted before
 # every snapshot, so the test checks that no entry can delete a live source:
 # evaluation rejects a `to` that is, or lies above, the `from` of ANY entry
-# (not only its own), and the scripts themselves refuse, with nothing
+# (not only its own) or two entries share a `to`, and the scripts themselves
+# refuse, with nothing
 # deleted, when a symlink in the path of `to` leads to a source. btrfs is a
 # stub that logs its arguments; the rest is the real script run by bash.
 # `nix build .#checks.x86_64-linux.btrfs-snapshots`.
@@ -54,6 +55,16 @@ let
         to = "/srv/b-old";
       }
     ];
+    "destinations that only share a name's start" = [
+      {
+        from = "/srv/a";
+        to = "/snapshots/x";
+      }
+      {
+        from = "/srv/b";
+        to = "/snapshots/x-old";
+      }
+    ];
   };
   rejected = {
     "to is from" = [
@@ -102,6 +113,26 @@ let
       {
         from = "/srv/a";
         to = "/srv/b";
+      }
+    ];
+    "two entries share a to" = [
+      {
+        from = "/srv/a";
+        to = "/snapshots/x";
+      }
+      {
+        from = "/srv/b";
+        to = "/snapshots/x";
+      }
+    ];
+    "one to lies above the other" = [
+      {
+        from = "/srv/a";
+        to = "/snapshots";
+      }
+      {
+        from = "/srv/b";
+        to = "/snapshots/b";
       }
     ];
     "a path with a doubled slash" = [

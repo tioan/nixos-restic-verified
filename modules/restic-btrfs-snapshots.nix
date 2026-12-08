@@ -22,8 +22,9 @@
 # need no quoting, and must be absolute and canonical (no trailing or doubled
 # slash, no . or ..) so that they can be compared as strings. `to` is deleted
 # before each run, so it must not be, or lie above, the `from` of any entry
-# (not only its own: one entry's `to` would delete another's live source).
-# Evaluation rejects that. A symlink in the path of `to` can still lead to a
+# (not only its own: one entry's `to` would delete another's live source),
+# and no two entries may share a `to` or nest one in the other (the later
+# snapshot would delete the earlier one). Evaluation rejects that. A symlink in the path of `to` can still lead to a
 # source, which only the filesystem shows: before the first delete the scripts
 # resolve every `to` and every `from` and stop, deleting nothing, if a `to` is
 # a source or above one.
@@ -61,11 +62,27 @@ let
       lib.optional (above a.to b.from) "${a.to} is ${b.from} or above it, and would be deleted before the snapshot"
     ) entries
   ) entries;
+  # Two entries must not share a `to`, or one lie above the other's: the
+  # later delete would remove the earlier snapshot, and restic would read
+  # only one of the two sources. A shared `to` is reported once.
+  slotClashes = lib.concatLists (
+    lib.imap0 (
+      i: a:
+      lib.concatLists (
+        lib.imap0 (
+          j: b:
+          lib.optional (
+            i != j && above a.to b.to && (a.to != b.to || i < j)
+          ) "${a.to} is ${b.to} or above it, and the later snapshot would delete the earlier one"
+        ) entries
+      )
+    ) entries
+  );
   checked =
-    if clashes == [ ] then
+    if clashes ++ slotClashes == [ ] then
       entries
     else
-      throw "restic-btrfs-snapshots: ${builtins.concatStringsSep "; " clashes}";
+      throw "restic-btrfs-snapshots: ${builtins.concatStringsSep "; " (clashes ++ slotClashes)}";
   concat = f: builtins.concatStringsSep "" (map f checked);
   sources = builtins.concatStringsSep " " (map (s: s.from) checked);
   # The paths as the filesystem has them: -m resolves the symlinks that exist
