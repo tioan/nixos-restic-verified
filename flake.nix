@@ -45,6 +45,8 @@
             {
               restic-verified-darwin = import ./tests/restic-verified-darwin.nix { inherit pkgs; };
               prune-args = import ./tests/prune-args.nix { inherit pkgs; };
+              # The btrfs snapshot scripts never delete a live source, not even through a symlink.
+              btrfs-snapshots = import ./tests/btrfs-snapshots.nix { inherit pkgs; };
               # NixOS VM tests: forced failures, and the exporter's read-only key against Garage.
               restic-verified = import ./tests/restic-verified.nix { inherit pkgs; };
               restic-exporter-readonly = import ./tests/restic-exporter-readonly.nix { inherit pkgs; };

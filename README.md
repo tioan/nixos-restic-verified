@@ -138,6 +138,8 @@ in
 
 A snapshot leaves nested subvolumes out, so restic does not descend into itself. A leftover from an aborted run is removed first. If the source is not a subvolume (a data disk that is not mounted leaves a plain directory), `btrfs subvolume snapshot` refuses and the run fails instead of storing an empty disk.
 
+`to` is deleted before each snapshot, so it must not be, or lie above, the `from` of any entry of the list (not only its own). Evaluation rejects that. A symlink in the path of `to` can still lead to a source; the scripts resolve every `to` and `from` before the first delete and fail with nothing deleted if a `to` is a source or above one.
+
 ### nix-darwin
 
 ```nix
