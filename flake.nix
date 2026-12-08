@@ -36,6 +36,8 @@
           restic-verified-darwin = import ./tests/restic-verified-darwin.nix { inherit pkgs; };
           # The forget arguments, grouped by host on both systems.
           prune-args = import ./tests/prune-args.nix { inherit pkgs; };
+          # Spellings of one local repository compare equal, in the pruned jobs' assertion too.
+          repository-id = import ./tests/repository-id.nix { inherit pkgs; };
         })
         // {
           x86_64-linux =
@@ -45,6 +47,7 @@
             {
               restic-verified-darwin = import ./tests/restic-verified-darwin.nix { inherit pkgs; };
               prune-args = import ./tests/prune-args.nix { inherit pkgs; };
+              repository-id = import ./tests/repository-id.nix { inherit pkgs; };
               # NixOS VM tests: forced failures, and the exporter's read-only key against Garage.
               restic-verified = import ./tests/restic-verified.nix { inherit pkgs; };
               restic-exporter-readonly = import ./tests/restic-exporter-readonly.nix { inherit pkgs; };
