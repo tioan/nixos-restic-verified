@@ -52,6 +52,7 @@
 let
   # Defaults shared with modules/darwin/restic-s3.nix.
   policy = import ./restic-policy.nix;
+  repositoryId = import ./restic-repository-id.nix { inherit lib; };
   cfg = config.services.resticVerified;
   stateDir = "/var/lib/restic-verified";
   inherit (cfg) textfileDir;
@@ -201,8 +202,11 @@ in
       # (--prune, --json=false, --dry-run or --unsafe-allow-remove-all with the
       # implicit `--tag ''` would each break a step), extraBackupArgs no tag or
       # host, and a pruned job needs a repository of its own. Words are split
-      # like the wrapper's `read -ra`. Repositories are compared as written:
-      # "/repo" and "local:/repo" pass.
+      # like the wrapper's `read -ra`. Repositories are compared as restic
+      # opens them (restic-repository-id.nix): "/repo", "local:/repo" and
+      # "/repo/" are one repository. Two names of one directory that only the
+      # filesystem shows (a symlink, a bind mount) still pass, and so does a
+      # repositoryFile that holds the same location as another job's.
       ++ lib.concatLists (
         lib.mapAttrsToList (
           name: _:
@@ -245,7 +249,14 @@ in
                 }
                 (tokens backup.pruneOpts)
             );
-            target = j: if j.repositoryFile or null != null then j.repositoryFile else j.repository or null;
+            target =
+              j:
+              if j.repositoryFile or null != null then
+                j.repositoryFile
+              else if j.repository or null != null then
+                repositoryId j.repository
+              else
+                null;
             sharing = lib.filter (
               other: other != name && target config.services.restic.backups.${other} == target backup
             ) (lib.attrNames cfg.jobs);
