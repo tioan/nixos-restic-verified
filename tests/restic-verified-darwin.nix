@@ -87,7 +87,9 @@ pkgs.runCommand "restic-verified-darwin"
       echo "a run without a required path was verified" >&2
       exit 1
     fi
-    grep -q 'nixlab_backup_last_run_failed{backup="t",reason="source[^"]*"} 1' $m
+    # restic 0.20 also exits 3 for the missing file, which adds backup-partial
+    # to the reasons (0.18 exited 0): `source` is in the list either way.
+    grep -q 'nixlab_backup_last_run_failed{backup="t",reason="\([^",]*,\)*source\(,[^",]*\)*"} 1' $m
     # Stored and checked anyway, but no forget.
     expect_phases backup,verify
 

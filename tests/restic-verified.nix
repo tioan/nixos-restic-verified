@@ -163,7 +163,7 @@ pkgs.testers.runNixOSTest {
         # The three from above are younger than keepUnverifiedDays.
         assert len([s for s in snapshots() if unverified(s)]) == 3
 
-    with subtest("missing path, which restic itself exits 0 for"):
+    with subtest("missing path, which restic 0.18 itself exits 0 for and 0.20 with 3"):
         machine.succeed("mv /data/file /data/file.away")
         machine.succeed("systemctl start fake-input.service")
         backup_fails("source")
