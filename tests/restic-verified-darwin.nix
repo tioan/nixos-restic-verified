@@ -55,6 +55,9 @@ pkgs.runCommand "restic-verified-darwin"
     # The build directory differs from the paths baked into the config, so
     # work under a fixed root.
     root=/tmp/rvd
+    # Also when an assertion fails: on a Mac the directory stays behind owned
+    # by that build's user, and the next build then cannot write to it.
+    trap 'rm -rf "$root"' EXIT
     export HOME=$TMPDIR
     mkdir -p $root/src/dir $root/state $root/textfile
     echo a > $root/src/dir/a
@@ -120,6 +123,5 @@ pkgs.runCommand "restic-verified-darwin"
     INVOCATION_ID=next SERVICE_RESULT=exit-code ${pkgs.lib.getExe verified} stop "$cfg"
     expect_phases ""
 
-    rm -rf $root
     touch $out
   ''
